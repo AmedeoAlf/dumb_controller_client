@@ -206,9 +206,7 @@ fun LeftStick(conn: ServerConnection?) {
             .fillMaxHeight()
             .drawJoyStick(state, 100f)
             .width(200.dp)
-    ) {
-
-    }
+    )
 }
 
 

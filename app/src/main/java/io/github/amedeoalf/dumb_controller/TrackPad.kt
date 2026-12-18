@@ -43,7 +43,7 @@ data class TrackPadState(
 fun TrackPad(
     state: TrackPadState,
     modifier: Modifier = Modifier,
-    content: @Composable TrackPadState.() -> Unit
+    content: @Composable TrackPadState.() -> Unit = {}
 ) {
     Box(
         Modifier
