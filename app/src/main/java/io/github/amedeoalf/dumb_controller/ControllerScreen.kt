@@ -40,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,12 +63,20 @@ import kotlinx.coroutines.launch
 )
 @Preview(name = "Tablet", device = Devices.TABLET)
 @Composable
+fun ControllerScreenPreview() = ControllerScreen(
+    null,
+    {},
+    { null }
+)
+
+@Composable
 fun ControllerScreen(
-    conn: ServerConnection? = null,
-    connectTo: ((String) -> Unit)? = null,
-    sync: (suspend () -> ServerConnection?)? = null,
+    conn: ServerConnection?,
+    connectTo: ((String) -> Unit),
+    sync: (suspend () -> ServerConnection?),
 ) {
     val trackpadMode = remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
     DumbControllerTheme {
         Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
             Column(
@@ -80,7 +89,11 @@ fun ControllerScreen(
                 Row(
                     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    ServerConnectCard(conn, connectTo, sync)
+                    ServerConnectCard(conn, connectTo) {
+                        coroutineScope.launch {
+                            sync()
+                        }
+                    }
                     TrackpadToggle(trackpadMode)
                 }
                 Row(
@@ -131,16 +144,18 @@ fun ControllerScreen(
                         }
                         item {
                             var lastDpad by remember { mutableStateOf(HatValue.MID) }
-                            Stick(
-                                {
-                                    if (conn == null) return@Stick
-                                    fun Float.toSign() =
-                                        if (this < -100) -1 else if (this > 100) 1 else 0
+                            TrackPad(
+                                remember(conn) {
+                                    TrackPadState {
+                                        if (conn == null) return@TrackPadState
+                                        fun Float.toSign() =
+                                            if (this < -100) -1 else if (this > 100) 1 else 0
 
-                                    val currDpad = HatValue(it.x.toSign(), it.y.toSign())
-                                    if (currDpad != lastDpad) {
-                                        lastDpad = currDpad
-                                        conn.mutateState { hatValue = currDpad }
+                                        val currDpad = HatValue(it.x.toSign(), it.y.toSign())
+                                        if (currDpad != lastDpad) {
+                                            lastDpad = currDpad
+                                            conn.mutateState { hatValue = currDpad }
+                                        }
                                     }
                                 }, Modifier.aspectRatio(1f)
                             ) {
@@ -176,16 +191,20 @@ fun TrackpadToggle(state: MutableState<Boolean>) {
 
 @Composable
 fun LeftStick(conn: ServerConnection?) {
-    Stick(
-        onDrag = { offset ->
+    val state = remember(conn) {
+        TrackPadState { offset ->
             val (x, y) = offset / 100f
 
             conn?.mutateState {
                 setAxis(ControllerAxis.X, x)
                 setAxis(ControllerAxis.Y, y)
             }
-        }, modifier = Modifier
+        }
+    }
+    TrackPad(
+        state, modifier = Modifier
             .fillMaxHeight()
+            .drawJoyStick(state, 100f)
             .width(200.dp)
     ) {
 
@@ -194,7 +213,7 @@ fun LeftStick(conn: ServerConnection?) {
 
 
 @Composable
-fun StickScope.DraggableButton(
+fun TrackPadState.DraggableButton(
     name: String,
     modifier: Modifier = Modifier,
     textColor: Color = Color.Unspecified,
@@ -221,14 +240,14 @@ fun StickScope.DraggableButton(
                 detectDragGestures(onDragStart = {
                     dragStart.value = it
                 }, onDragEnd = {
-                    onDrag(Offset.Zero)
+                    onDragCallback(Offset.Zero)
                     onAction(false)
                 }, onDragCancel = {
-                    onDrag(Offset.Zero)
+                    onDragCallback(Offset.Zero)
                     onAction(false)
                 }) { change, _ ->
                     val diff = change.position - (dragStart.value ?: Offset.Zero)
-                    if (diff.x > 10 || diff.y > 10) onDrag(diff)
+                    if (diff.x > 10 || diff.y > 10) onDragCallback(diff)
                 }
             }
             .indication(interactionSource, ripple())) {
@@ -265,50 +284,20 @@ fun ButtonElement(
     }
 }
 
-data class StickScope(val onDrag: (Offset) -> Unit, var dragStart: MutableState<Offset?>)
-
-@Composable
-fun Stick(
-    onDrag: (Offset) -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable StickScope.() -> Unit
-) {
-    val dragStart = remember { mutableStateOf<Offset?>(null) }
-    Box(
-        Modifier
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragStart = { dragStart.value = it },
-                    onDragEnd = { onDrag(Offset.Zero) },
-                    onDragCancel = { onDrag(Offset.Zero) }) { change, _ ->
-                    onDrag(change.position - (dragStart.value ?: Offset.Zero))
-                }
-            }
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceBright)
-            .then(modifier), contentAlignment = Alignment.TopEnd) {
-        StickScope(onDrag, dragStart).content()
-    }
-}
-
 @Composable
 fun ServerConnectCard(
     conn: ServerConnection?,
-    connectTo: ((String) -> Unit)?,
-    sync: (suspend () -> ServerConnection?)?
+    onConnect: (String) -> Unit,
+    onSync: () -> Unit
 ) {
-    val textFieldState = rememberTextFieldState(conn?.server?.hostString ?: "192.168.1.1")
-    val scope = rememberCoroutineScope()
-    val syncAndUpdateText = {
-        scope.launch {
-            textFieldState.edit {
-                delete(0, this.length)
-                append(sync!!.invoke()?.server?.hostString ?: "")
-            }
-        }.invokeOnCompletion {
+    var saved by rememberSaveable { mutableStateOf("192.168.1.1") }
+    val textFieldState = rememberTextFieldState(conn?.server?.hostString ?: saved)
+    LaunchedEffect(conn) {
+        textFieldState.edit {
+            delete(0, length)
+            append(conn?.server?.hostString ?: saved)
         }
     }
-    LaunchedEffect(Unit) { syncAndUpdateText() }
     Card {
         Row(
             Modifier.padding(10.dp),
@@ -318,17 +307,17 @@ fun ServerConnectCard(
             TextField(
                 textFieldState, label = { Text("Indirizzo del server") })
             Button({
-                connectTo?.invoke(textFieldState.text.toString())
+                val input = textFieldState.text.toString()
+                saved = input
+                onConnect(input)
             }) { Text("Connetti") }
-            Button({
-                syncAndUpdateText()
-            }) { Text("Trova") }
+            Button(onSync) { Text("Trova") }
         }
     }
 }
 
 @Composable
-fun StickScope.FaceButtons(
+fun TrackPadState.FaceButtons(
     conn: ServerConnection?,
     trackpadMode: Boolean,
     modifier: Modifier = Modifier
@@ -394,27 +383,34 @@ fun StickScope.FaceButtons(
 }
 
 @Composable
-fun RightSide(conn: ServerConnection?, trackpadMode: MutableState<Boolean>, modifier: Modifier = Modifier) {
+fun RightSide(
+    conn: ServerConnection?,
+    trackpadMode: MutableState<Boolean>,
+    modifier: Modifier = Modifier
+) {
     var lastOffset by remember { mutableStateOf(IntOffset(0, 0)) }
-    Stick(modifier = modifier, onDrag = {
-        if (conn == null) return@Stick
-        if (trackpadMode.value)
-            conn.mutateState {
-                if (it == Offset.Zero) {
-                    lastOffset = IntOffset.Zero
-                } else {
-                    val offset = IntOffset(it.x.toInt(), it.y.toInt())
-                    mouseOffset = offset - lastOffset
-                    lastOffset = offset
+    val trackPadState = remember(conn) {
+        TrackPadState {
+            if (conn == null) return@TrackPadState
+            if (trackpadMode.value)
+                conn.mutateState {
+                    if (it == Offset.Zero) {
+                        lastOffset = IntOffset.Zero
+                    } else {
+                        val offset = IntOffset(it.x.toInt(), it.y.toInt())
+                        mouseOffset = offset - lastOffset
+                        lastOffset = offset
+                    }
                 }
-            }
-        else
-            conn.mutateState {
-                val (xFloat, yFloat) = it / 100f
-                setAxis(ControllerAxis.RX, xFloat)
-                setAxis(ControllerAxis.RY, yFloat)
-            }
-    }) {
+            else
+                conn.mutateState {
+                    val (xFloat, yFloat) = it / 100f
+                    setAxis(ControllerAxis.RX, xFloat)
+                    setAxis(ControllerAxis.RY, yFloat)
+                }
+        }
+    }
+    TrackPad(trackPadState, modifier) {
         FaceButtons(conn, trackpadMode.value, Modifier.heightIn(max = 300.dp))
     }
 }

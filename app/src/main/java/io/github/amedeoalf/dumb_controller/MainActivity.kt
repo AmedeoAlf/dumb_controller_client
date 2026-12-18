@@ -43,7 +43,7 @@ class MainActivity : ComponentActivity() {
                 },
                 connectTo = {
                     CoroutineScope(Dispatchers.IO).launch {
-                        reconnectTo(ServerConnection(InetSocketAddress(it, 8081)))
+                        reconnectTo(ServerConnection(InetSocketAddress(InetAddress.getByName(it), 8081)))
                     }
                 })
         }
