@@ -59,7 +59,7 @@ class ServerConnection(val server: InetSocketAddress) {
         val BROADCAST_MAGIC =
             " dumb_controller".toByteArray().apply { set(0, BROADCAST_PACKET.toByte()) }
 
-        suspend fun connectWithBroadcast(broadCastAddress: InetAddress): ServerConnection? =
+        suspend fun connectWithBroadcast(broadcastAddress: InetAddress): ServerConnection? =
             withContext(Dispatchers.IO) {
                 DatagramSocket().use {
                     it.broadcast = true
@@ -68,7 +68,7 @@ class ServerConnection(val server: InetSocketAddress) {
                         DatagramPacket(
                             BROADCAST_MAGIC,
                             BROADCAST_MAGIC.size,
-                            InetSocketAddress(broadCastAddress, 8081)
+                            InetSocketAddress(broadcastAddress, 8081)
                         )
                     )
 
@@ -77,8 +77,10 @@ class ServerConnection(val server: InetSocketAddress) {
                     return@use try {
                         it.receive(pkt)
                         // TODO: check magic bytes
+                        println("connected with broadcast")
                         ServerConnection(InetSocketAddress(pkt.address, pkt.port))
                     } catch (_: SocketTimeoutException) {
+                        println("broadcast connection timeout")
                         null
                     }
                 }
@@ -98,16 +100,23 @@ class ServerConnection(val server: InetSocketAddress) {
         ByteArrayOutputStream().use {
             it.write(INPUT_PACKET)
             state.serialize(DataOutputStream(it))
-            sock.send(
-                DatagramPacket(it.toByteArray(), it.size(), server)
-            )
+            sendBytes(it.toByteArray())
         }
     }
 
-    fun makeControllerIdRequest() {
+    // Just logs when something failed
+    private fun sendBytes(bytes: ByteArray): Boolean = try {
         sock.send(
-            DatagramPacket(byteArrayOf(PLAYER_NUM_PACKET.toByte()), 1, server)
+            DatagramPacket(bytes, bytes.size, server)
         )
+        true
+    } catch (e: IllegalArgumentException) {
+        println("$e (likely could not resolve server address '$server')")
+        false
+    }
+
+    fun makeControllerIdRequest() {
+        sendBytes(byteArrayOf(PLAYER_NUM_PACKET.toByte()))
     }
 
     fun close() {

@@ -71,6 +71,7 @@ data class ControllerState(
     var mouseOffset: IntOffset = IntOffset.Zero,
     var lmb: Boolean = false,
     var rmb: Boolean = false,
+    var pressedKeys: Set<KeyboardButton> = setOf()
 ) {
     var incremental: UInt = 0u
         private set
@@ -79,10 +80,17 @@ data class ControllerState(
         buttons[button.ordinal] = pressed
     }
 
+    fun pressKey(key: KeyboardButton) {
+        pressedKeys += key
+    }
+
+    fun releaseKey(key: KeyboardButton) {
+        pressedKeys -= key
+    }
+
     fun setAxis(axis: ControllerAxis, value: Float) {
         axes[axis.ordinal] = value.coerceIn(-1f, 1f)
     }
-
 
     fun newSnapshot() {
         incremental += 1u
@@ -109,6 +117,15 @@ data class ControllerState(
         stream.writeShort(mouseOffset.y)
 
         stream.writeByte(rmb.compareTo(false) shl 1 or lmb.compareTo(false))
+
+        stream.write(
+            BitSet(32 * 8 + 1).apply {
+                set(32 * 8)
+                pressedKeys.forEach {
+                    set(it.code)
+                }
+            }.toByteArray().sliceArray(0..<32)
+        )
     }
 
     override fun equals(other: Any?): Boolean {
