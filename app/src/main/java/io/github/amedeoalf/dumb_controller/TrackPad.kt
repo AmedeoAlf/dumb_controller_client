@@ -8,7 +8,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -18,13 +17,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 
+// `onDragCallback` will be called with null upon release/cancellation
 data class TrackPadState(
     val dragStart: MutableState<Offset?> = mutableStateOf(null),
     val lastPos: MutableState<Offset?> = mutableStateOf(null),
-    val onDragCallback: (Offset) -> Unit,
+    val onDragCallback: TrackPadState.(Offset?) -> Unit,
 ) {
     fun onDragStop() {
-        onDragCallback(Offset.Zero)
+        onDragCallback(null)
         dragStart.value = null
         lastPos.value = null
     }
@@ -34,7 +34,9 @@ data class TrackPadState(
     }
 
     fun onDrag(newPos: Offset) {
-        onDragCallback(newPos - (dragStart.value ?: Offset.Zero))
+        dragStart.value?.let {
+            onDragCallback(newPos - it)
+        }
         lastPos.value = newPos
     }
 }
@@ -58,14 +60,13 @@ fun TrackPad(
 
 @Composable
 fun Modifier.drawJoyStick(state: TrackPadState, radius: Float) =
-    MaterialTheme.colorScheme.primary.let { primary ->
+    MaterialTheme.colorScheme.secondary.let { color ->
         drawBehind {
             state.dragStart.value?.let { dragStart ->
-                drawCircle(primary, 30f, dragStart)
-                drawCircle(primary, radius, dragStart, style = Stroke(3f))
+                drawCircle(color, radius, dragStart, style = Stroke(3f))
                 state.lastPos.value?.let { lastPos ->
                     val pos = dragStart + (lastPos - dragStart).clampToRadius(radius)
-                    drawCircle(primary, 50f, pos)
+                    drawCircle(color, 50f, pos)
                 }
             }
         }
@@ -85,4 +86,13 @@ fun Modifier.asTrackPad(state: TrackPadState) = this.pointerInput(state) {
     ) { change, _ ->
         state.onDrag(change.position)
     }
+}
+
+fun TrackPadState.followStick(radius: Float) {
+    val start = dragStart.value ?: return
+    val curr = lastPos.value ?: return
+    val distance = (curr - start).getDistanceSquared()
+    if (distance <= radius * radius) return
+
+    dragStart.value = curr - (curr - start).clampToRadius(radius)
 }

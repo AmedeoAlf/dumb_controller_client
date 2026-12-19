@@ -151,7 +151,8 @@ fun ControllerScreen(
                                         fun Float.toSign() =
                                             if (this < -100) -1 else if (this > 100) 1 else 0
 
-                                        val currDpad = HatValue(it.x.toSign(), it.y.toSign())
+                                        val (x, y) = it ?: Offset.Zero
+                                        val currDpad = HatValue(x.toSign(), y.toSign())
                                         if (currDpad != lastDpad) {
                                             lastDpad = currDpad
                                             conn.mutateState { hatValue = currDpad }
@@ -193,7 +194,9 @@ fun TrackpadToggle(state: MutableState<Boolean>) {
 fun LeftStick(conn: ServerConnection?) {
     val state = remember(conn) {
         TrackPadState { offset ->
-            val (x, y) = offset / 100f
+            followStick(100f)
+
+            val (x, y) = (offset ?: Offset.Zero) / 100f
 
             conn?.mutateState {
                 setAxis(ControllerAxis.X, x)
@@ -392,7 +395,7 @@ fun RightSide(
             if (conn == null) return@TrackPadState
             if (trackpadMode.value)
                 conn.mutateState {
-                    if (it == Offset.Zero) {
+                    if (it == null) {
                         lastOffset = IntOffset.Zero
                     } else {
                         val offset = IntOffset(it.x.toInt(), it.y.toInt())
@@ -402,7 +405,7 @@ fun RightSide(
                 }
             else
                 conn.mutateState {
-                    val (xFloat, yFloat) = it / 100f
+                    val (xFloat, yFloat) = (it ?: Offset.Zero) / 100f
                     setAxis(ControllerAxis.RX, xFloat)
                     setAxis(ControllerAxis.RY, yFloat)
                 }
