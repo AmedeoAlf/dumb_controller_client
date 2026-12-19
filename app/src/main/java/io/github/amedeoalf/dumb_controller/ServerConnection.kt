@@ -76,9 +76,13 @@ class ServerConnection(val server: InetSocketAddress) {
                     it.soTimeout = 1500
                     return@use try {
                         it.receive(pkt)
-                        // TODO: check magic bytes
-                        println("connected with broadcast")
-                        ServerConnection(InetSocketAddress(pkt.address, pkt.port))
+                        if (pkt.data.contentEquals(BROADCAST_MAGIC)) {
+                            println("connected with broadcast")
+                            ServerConnection(InetSocketAddress(pkt.address, pkt.port))
+                        } else {
+                            println("broadcast answer with incorrect payload ${pkt.data.toHexString()}")
+                            null
+                        }
                     } catch (_: SocketTimeoutException) {
                         println("broadcast connection timeout")
                         null
