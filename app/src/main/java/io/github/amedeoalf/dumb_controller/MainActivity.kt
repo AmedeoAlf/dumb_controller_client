@@ -1,6 +1,8 @@
 package io.github.amedeoalf.dumb_controller
 
 import android.content.pm.ActivityInfo
+import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -9,12 +11,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.InterfaceAddress
 import java.net.NetworkInterface
 
 class MainActivity : ComponentActivity() {
@@ -24,27 +25,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-        val reconnectTo: (ServerConnection) -> Unit = {
-            val old = conn.value
+        val changeCurrConnection: (ServerConnection) -> Unit = {
+            conn.value?.close()
             conn.value = it
-            old?.close()
         }
         setContent {
+            val scope = rememberCoroutineScope()
             conn = remember { mutableStateOf(null) }
             ControllerScreen(
                 conn.value,
                 sync = {
                     getBroadcastAddress().also {
                         println("broadcast addr: $it")
-                    }?.let { ServerConnection.connectWithBroadcast(it) }
+                    }?.let { ServerConnection.connectWithBroadcast(it.broadcast, scope) }
                         ?.also {
-                            reconnectTo(it)
+                            changeCurrConnection(it)
                         }
                 },
                 connectTo = {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        reconnectTo(ServerConnection(InetSocketAddress(InetAddress.getByName(it), 8081)))
-                    }
+                    changeCurrConnection(
+                        ServerConnection.connect(
+                            InetSocketAddress(
+                                InetAddress.getByName(it),
+                                8081
+                            ), scope
+                        )
+                    )
                 })
         }
     }
@@ -72,11 +78,16 @@ class MainActivity : ComponentActivity() {
     }
 
     @Throws(IOException::class)
-    fun getBroadcastAddress(): InetAddress? {
-        return NetworkInterface.getNetworkInterfaces().asSequence()
-            .find { !it.isLoopback }
-            ?.interfaceAddresses
-            ?.find { it.broadcast != null }
-            ?.broadcast
+    fun getBroadcastAddress(): InterfaceAddress? {
+        val conn = getSystemService(ConnectivityManager::class.java)
+        val intf = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            conn.getLinkProperties(
+                conn.activeNetwork ?: return null
+            )?.routes?.firstOrNull()?.`interface`?.let { NetworkInterface.getByName(it) }
+        } else {
+            NetworkInterface.getNetworkInterfaces().asSequence()
+                .find { !it.isLoopback }
+        }
+        return intf?.interfaceAddresses?.find { it.broadcast != null }
     }
 }

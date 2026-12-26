@@ -1,14 +1,16 @@
 package io.github.amedeoalf.dumb_controller
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
@@ -19,8 +21,7 @@ import java.net.SocketTimeoutException
 import kotlin.time.Duration.Companion.milliseconds
 
 
-class ServerConnection(val server: InetSocketAddress) {
-
+class ServerConnection private constructor(val server: InetSocketAddress) {
     val sock = DatagramSocket()
     var controllerId = MutableSharedFlow<Int>(1, 0, BufferOverflow.DROP_OLDEST)
     var state = ControllerState()
@@ -30,26 +31,7 @@ class ServerConnection(val server: InetSocketAddress) {
         }
 
     private val sendFlow = MutableSharedFlow<ControllerState>(1, 0, BufferOverflow.DROP_OLDEST)
-
-    init {
-        CoroutineScope(Dispatchers.IO).launch {
-            delay(300.milliseconds)
-            makeControllerIdRequest()
-
-            val buffer = ByteArray(3)
-            val datagramPacket = DatagramPacket(buffer, 3)
-            while (true) {
-                sock.receive(datagramPacket)
-                when (buffer[0].toInt()) {
-                    INPUT_PACKET -> sendState(state)
-                    PLAYER_NUM_PACKET -> controllerId.emit(buffer[1].toInt() shl 8 or buffer[0].toInt())
-                }
-            }
-        }
-        sendFlow.onEach {
-            sendState(it)
-        }.launchIn(CoroutineScope(Dispatchers.IO))
-    }
+    private val toStop = mutableListOf<Job>()
 
     companion object {
         val INPUT_PACKET = 0
@@ -59,12 +41,12 @@ class ServerConnection(val server: InetSocketAddress) {
         val BROADCAST_MAGIC =
             " dumb_controller".toByteArray().apply { set(0, BROADCAST_PACKET.toByte()) }
 
-        suspend fun connectWithBroadcast(broadcastAddress: InetAddress): ServerConnection? =
+        suspend fun connectWithBroadcast(broadcastAddress: InetAddress, scope: CoroutineScope): ServerConnection? =
             withContext(Dispatchers.IO) {
-                DatagramSocket().use {
-                    it.broadcast = true
+                DatagramSocket().use { sock ->
+                    sock.broadcast = true
 
-                    it.send(
+                    sock.send(
                         DatagramPacket(
                             BROADCAST_MAGIC,
                             BROADCAST_MAGIC.size,
@@ -73,23 +55,52 @@ class ServerConnection(val server: InetSocketAddress) {
                     )
 
                     val pkt = DatagramPacket(ByteArray(BROADCAST_MAGIC.size), BROADCAST_MAGIC.size)
-                    it.soTimeout = 1500
-                    return@use try {
-                        it.receive(pkt)
-                        if (pkt.data.contentEquals(BROADCAST_MAGIC)) {
-                            println("connected with broadcast")
-                            ServerConnection(InetSocketAddress(pkt.address, pkt.port))
-                        } else {
-                            println("broadcast answer with incorrect payload ${pkt.data.toHexString()}")
-                            null
+                    sock.soTimeout = 1500
+                    try {
+                        while (true) {
+                            sock.receive(pkt)
+                            if (pkt.data.contentEquals(BROADCAST_MAGIC)) {
+                                println("got broadcast answer")
+                                return@use connect(
+                                    InetSocketAddress(
+                                        pkt.address,
+                                        pkt.port
+                                    ), scope
+                                )
+                            } else {
+                                println("someone answered with wrong magic ${pkt.data.toHexString()}")
+                            }
                         }
                     } catch (_: SocketTimeoutException) {
                         println("broadcast connection timeout")
-                        null
                     }
+                    return@use null
                 }
             }
 
+        fun connect(server: InetSocketAddress, scope: CoroutineScope) =
+            ServerConnection(server).apply {
+                toStop += scope.launch(Dispatchers.IO) {
+//                        delay(300.milliseconds)
+                    println("sending id request")
+                    val answer = runCatching { makeControllerIdRequest() }
+                    println("got id: $answer")
+
+                    val buffer = ByteArray(3)
+                    val datagramPacket = DatagramPacket(buffer, 3)
+                    while (true) {
+                        println("starting infinite loop")
+                        sock.receive(datagramPacket)
+                        when (buffer[0].toInt()) {
+                            INPUT_PACKET -> sendState(state)
+                            PLAYER_NUM_PACKET -> controllerId.emit(buffer[2].toInt() shl 8 or buffer[1].toInt())
+                        }
+                    }
+                }
+                toStop += sendFlow.onEach {
+                    sendState(it)
+                }.launchIn(scope)
+            }
 
     }
 
@@ -100,7 +111,7 @@ class ServerConnection(val server: InetSocketAddress) {
         }
     }
 
-    fun sendState(state: ControllerState) {
+    suspend fun sendState(state: ControllerState) {
         ByteArrayOutputStream().use {
             it.write(INPUT_PACKET)
             state.serialize(DataOutputStream(it))
@@ -109,23 +120,33 @@ class ServerConnection(val server: InetSocketAddress) {
     }
 
     // Just logs when something failed
-    private fun sendBytes(bytes: ByteArray): Boolean = try {
+    private suspend fun sendBytes(bytes: ByteArray) = withContext(Dispatchers.IO) {
         sock.send(
             DatagramPacket(bytes, bytes.size, server)
         )
-        true
-    } catch (e: IllegalArgumentException) {
-        println("$e (likely could not resolve server address '$server')")
-        false
     }
 
-    fun makeControllerIdRequest() {
+    suspend fun makeControllerIdRequest(): Int {
         sendBytes(byteArrayOf(PLAYER_NUM_PACKET.toByte()))
+        return withTimeout(1000.milliseconds) {
+            val buf = ByteArray(3)
+            val pkt = DatagramPacket(buf, buf.size)
+            try {
+                sock.soTimeout = 1000
+                while (buf[0].toInt() != PLAYER_NUM_PACKET) {
+                    sock.receive(pkt)
+                }
+            } finally {
+                sock.soTimeout = 0
+            }
+            buf[2].toInt() shl 8 or buf[1].toInt()
+        }
     }
 
     fun close() {
-//        throw Exception("WHYYY")
         println("close")
-        //sock.close()
+        sock.close()
+        val exception = CancellationException("Connection to server was just closed")
+        toStop.forEach { it.cancel(exception) }
     }
 }
